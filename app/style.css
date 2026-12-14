@@ -17,7 +17,13 @@ button:hover{background:#edf4fb}button:disabled{opacity:.5;cursor:default}button
 #notice{color:#165a36}[hidden]{display:none!important}
 
 nav{display:flex;flex-wrap:wrap;gap:14px;margin:0 0 20px}a{color:#174c80}nav a,.button-link{background:#fff;border:1px solid #aab8c7;border-radius:5px;padding:7px 11px;text-decoration:none}
+nav form{margin-inline-start:auto}nav form button{height:100%}
 .form{display:grid;gap:12px;background:#fff;border:1px solid #d7dfe7;border-radius:9px;padding:18px}.form label{display:grid;gap:5px}
+.login-page{max-width:440px;padding-top:clamp(32px,12vh,120px)}
+.login-page h1{margin-bottom:18px}
+.login-form{gap:16px;padding:22px}
+.login-form button{padding:10px;background:#174c80;color:#fff;border-color:#174c80;font-weight:600}
+.login-form button:hover{background:#123d67}
 .form input:not([type=hidden]),textarea{width:100%;padding:8px;border:1px solid #a7b3c1;border-radius:5px}
 textarea{min-height:65vh;font:14px monospace;resize:vertical;white-space:pre;overflow:auto}
 .editor-tabs{gap:6px;margin:0 0 12px}

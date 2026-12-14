@@ -20,7 +20,7 @@ https://subscriptions.example.com/<token>/<email-local-part>.yaml
 - 记录最近访问时间，按完整 User-Agent 去重，支持弹窗分页、搜索和逐条删除。
 - 更新总次数累计通过校验的 GET 订阅请求。新版按 UA 显示客户端更新（Clash、Mihomo、Shadowrocket）、浏览器访问和其他请求。UA 弹窗显示每条 UA 的类别和更新次数，旧版次数在总数旁标为“旧版未分类”。
 - 更换令牌后保留该订阅的请求历史。
-- Nginx 提供 HTTPS、管理员 Basic Auth 和可直接在浏览器查看的 YAML。
+- Nginx 提供 HTTPS 和可直接在浏览器查看的 YAML。管理面板使用网页登录，登录会话有效期为 8 小时，可随时退出。重启容器后需要重新登录。
 - 应用通过 Unix socket 通信。数据和运行目录使用绑定挂载。
 
 ## 镜像与更新
@@ -40,6 +40,8 @@ docker compose up -d --wait --wait-timeout 60
 
 从 v0.1.x 升级至 v0.2.0 时，还需使用新版 `deploy/render-nginx.py` 重新生成各实例的 Nginx 配置并重载。新版通过应用检查每次请求的到期时间，再由 Nginx 发送 YAML 或获取转发目标。应用不可用时请求失败，避免继续发出已到期的配置。旧数据缺少到期时间时按长期有效处理。
 
+从浏览器 Basic Auth 切换到网页登录时，先在每套实例的 `.env` 中设置 `PANEL_AUTH_FILE`，指向原有的 SHA-512 crypt 管理员口令文件。以新版镜像和 Compose 配置重建容器，确认健康后再调整该站点的 Nginx。用新版模板中的登录限流配置、`location = /panel/login` 与 `location ^~ /panel/` 替换相应部分，保留实例原有的其他 location 和 include。通过 `nginx -t` 后重载并登录验证。需要回滚时先恢复原有 Nginx 认证，再切回原镜像和 Compose 配置。
+
 原先手写在 Nginx 中的特殊转发需先录入对应实例面板，再移除旧 location 或 include。之后增删改转发仅通过面板完成，后续镜像更新无需再次生成 Nginx 配置。回滚至 v0.1.x 时须同时恢复升级前的 Nginx 配置，此旧版本无法执行到期检查或面板转发。
 
 ## 首次部署
@@ -55,7 +57,7 @@ docker compose up -d --wait --wait-timeout 60
    chmod 600 .env
    ```
 
-2. 修改 `.env`，设置域名、绝对数据路径和运行路径。新实例可使用 UID/GID 10001，宿主机的 Nginx 工作组通常为 33，先用 `id`、`getent group www-data` 核对。
+2. 修改 `.env`，设置域名、绝对数据路径、运行路径和 `PANEL_AUTH_FILE`。新实例可使用 UID/GID 10001，宿主机的 Nginx 工作组通常为 33，先用 `id`、`getent group www-data` 核对。
 
    按实际路径创建目录。
 
@@ -64,7 +66,9 @@ docker compose up -d --wait --wait-timeout 60
    install -d -o 10001 -g 33 -m 750 /opt/clash-subscriptions/runtime
    ```
 
-3. 将带 `{{UUID}}` 的模板保存为私密的 `imports/template.yaml`，将名单保存为 `imports/users.csv`。CSV 表头为 `email,uuid` 或 `email,uuid,token`，目录名使用邮箱 `@` 前的部分加 `.yaml`，令牌必须唯一，同名文件和相同 UUID 可以拥有多条独立订阅。
+3. 在 `PANEL_AUTH_FILE` 指定的位置创建管理员口令文件。用 `openssl passwd -6` 交互生成 SHA-512 crypt 哈希，保存成 `admin:<hash>` 格式。文件应位于版本库和镜像之外，并允许运行面板的组读取，例如 root:www-data、640。证书私钥权限为 600。
+
+4. 将带 `{{UUID}}` 的模板保存为私密的 `imports/template.yaml`，将名单保存为 `imports/users.csv`。CSV 表头为 `email,uuid` 或 `email,uuid,token`，目录名使用邮箱 `@` 前的部分加 `.yaml`，令牌必须唯一，同名文件和相同 UUID 可以拥有多条独立订阅。
 
    `imports` 和文件应由实例运行用户拥有，目录权限 700，文件权限 600。
 
@@ -74,12 +78,10 @@ docker compose up -d --wait --wait-timeout 60
    docker compose up -d --wait --wait-timeout 60
    ```
 
-4. 在宿主机创建独立的管理员口令文件。目录应允许 Nginx 工作组遍历，口令文件为 root:www-data、640，证书私钥为 600。例如使用 `openssl passwd -6` 交互生成口令哈希，并保存成 `admin:<hash>` 格式。口令文件应位于版本库和镜像之外。
-
 5. 生成 Nginx 站点配置，参数使用该实例的实际路径。
 
    ```sh
-   python3 deploy/render-nginx.py      --domain subscriptions.example.com      --data-dir /opt/clash-subscriptions/data      --runtime-dir /opt/clash-subscriptions/runtime      --cert-file /etc/nginx/subscriptions/fullchain.pem      --key-file /etc/nginx/subscriptions/privkey.pem      --auth-file /etc/nginx/subscriptions/admin.htpasswd      > /etc/nginx/conf.d/subscriptions.conf
+   python3 deploy/render-nginx.py      --domain subscriptions.example.com      --data-dir /opt/clash-subscriptions/data      --runtime-dir /opt/clash-subscriptions/runtime      --cert-file /etc/nginx/subscriptions/fullchain.pem      --key-file /etc/nginx/subscriptions/privkey.pem      > /etc/nginx/conf.d/subscriptions.conf
    nginx -t
    systemctl reload nginx
    ```

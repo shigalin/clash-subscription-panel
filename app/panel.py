@@ -11,6 +11,7 @@ import sqlite3
 from socketserver import UnixStreamServer
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
+from auth import PanelAuth
 import usage
 
 from store import BASE, ORIGIN, WEB_GID, InputError, canonical_uuid, canonical_token, user_id, find_user, folder_for, publish, read, subscription, validate_template
@@ -21,6 +22,10 @@ from store import personalized_path, read_personalized
 SOCKET = Path(os.environ.get("PANEL_SOCKET", "/run/panel/panel.sock"))
 CSRF = secrets.token_urlsafe(32)
 MAX_FORM = 2 * 1024 * 1024
+LOGIN_FORM = """<form class="form login-form" method="post" action="/panel/login">
+<label>用户名<input name="username" autocomplete="username" maxlength="254" required></label>
+<label>密码<input name="password" type="password" autocomplete="current-password" maxlength="512" required></label>
+<button type="submit">登录</button></form>"""
 STYLE = Path(__file__).with_name("style.css").read_text()
 SCRIPT = """
 const toast = document.getElementById('toast');
@@ -461,6 +466,8 @@ ClashMetaForAndroid 2.11.37、clash.meta 1.19.34、clash-verge 2.5.11、mihomo.p
 
 
 class Handler(BaseHTTPRequestHandler):
+    auth: PanelAuth
+
     def setup(self):
         self.request.settimeout(12)
         super().setup()
@@ -486,16 +493,20 @@ class Handler(BaseHTTPRequestHandler):
         if body and self.command != "HEAD":
             self.wfile.write(body)
 
-    def page(self, title, content, status=200, error=""):
+    def page(self, title, content, status=200, error="", *, login=False):
         nonce = secrets.token_urlsafe(24)
         message = f'<p class="error" role="alert">{escape(error)}</p>' if error else ""
-        body = f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title><style>{STYLE}</style>
-</head><body><main><h1>{title}</h1><nav aria-label="面板导航">
+        navigation = f"""<nav aria-label="面板导航">
 <a href="/panel/">订阅列表</a><a href="/panel/new">新增订阅</a>
 <a href="/panel/template">编辑模板</a><a href="/panel/ua-rules">UA 规则</a><a href="/panel/export">导出 TSV</a>
 <a href="/panel/forwards">特殊转发</a>
-</nav>{message}{content}</main>{AGENT_DIALOG}<div id="toast" role="status" aria-live="polite" hidden></div><script nonce="{nonce}">{SCRIPT}</script></body></html>"""
+<form method="post" action="/panel/logout"><input type="hidden" name="csrf" value="{CSRF}"><button type="submit">退出登录</button></form>
+</nav>""" if not login else ""
+        enhancements = f'{AGENT_DIALOG}<div id="toast" role="status" aria-live="polite" hidden></div><script nonce="{nonce}">{SCRIPT}</script>' if not login else ""
+        container = ' class="login-page"' if login else ""
+        body = f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title><style>{STYLE}</style>
+</head><body><main{container}><h1>{title}</h1>{navigation}{message}{content}</main>{enhancements}</body></html>"""
         self.respond(status, body.encode("utf-8"), nonce=nonce)
 
     def do_GET(self):
@@ -549,6 +560,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(200, body, "text/plain; charset=utf-8", disposition="inline",
                                     headers={"Vary": "User-Agent"})
             return self.respond(200, content_type="text/plain; charset=utf-8", headers={"X-Accel-Redirect": f"/_clash_file/{user['token']}/{quote(user['folder'], safe='+')}"})
+        if path.path.startswith("/panel/"):
+            session = self.auth.session(self.headers.get("Cookie", ""))
+            if path.path == "/panel/login":
+                if session:
+                    return self.respond(303, location="/panel/")
+                return self.page("登录订阅面板", LOGIN_FORM, login=True)
+            if not session:
+                return self.respond(303, location="/panel/login")
         if path.path not in {"/panel/", "/panel/new", "/panel/edit", "/panel/template", "/panel/export", "/panel/user-agents", "/panel/forwards", "/panel/forwards/new", "/panel/forwards/edit", "/panel/ua-rules", "/panel/ua-rules/new", "/panel/ua-rules/edit"}:
             return self.respond(404)
         version, users, template = read()
@@ -612,22 +631,32 @@ class Handler(BaseHTTPRequestHandler):
                      disposition='attachment; filename="clash-subscriptions.tsv"')
 
     def do_POST(self):
-        if self.path not in {"/panel/state", "/panel/subscriber", "/panel/subscriber/delete", "/panel/subscriber/personalized", "/panel/template", "/panel/template/enhanced", "/panel/user-agents/delete", "/panel/forwards/save", "/panel/forwards/delete", "/panel/ua-rules/save", "/panel/ua-rules/move", "/panel/ua-rules/delete"}:
+        if self.path not in {"/panel/login", "/panel/logout", "/panel/state", "/panel/subscriber", "/panel/subscriber/delete", "/panel/subscriber/personalized", "/panel/template", "/panel/template/enhanced", "/panel/user-agents/delete", "/panel/forwards/save", "/panel/forwards/delete", "/panel/ua-rules/save", "/panel/ua-rules/move", "/panel/ua-rules/delete"}:
             return self.respond(404)
         if self.headers.get("Origin") != ORIGIN:
             return self.respond(403)
+        session = self.auth.session(self.headers.get("Cookie", ""))
+        login = self.path == "/panel/login"
+        if not login and not session:
+            return self.page("登录订阅面板", LOGIN_FORM, 403, "请登录后重试。", login=True)
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= MAX_FORM or self.headers.get_content_type() != "application/x-www-form-urlencoded":
+            if not 0 < size <= (4096 if login else MAX_FORM) or self.headers.get_content_type() != "application/x-www-form-urlencoded":
                 return self.respond(400)
             form = {key: values[0] for key, values in parse_qs(
                 self.rfile.read(size).decode("utf-8"), keep_blank_values=True,
                 strict_parsing=True, max_num_fields=12).items()}
         except ValueError:
             return self.respond(400)
+        if login:
+            if not self.auth.verify(form.get("username", ""), form.get("password", "")):
+                return self.page("登录订阅面板", LOGIN_FORM, 403, "用户名或密码错误。", login=True)
+            return self.respond(303, location="/panel/", headers={"Set-Cookie": self.auth.start(session)})
         token = form.get("csrf", "")
         if not token.isascii() or not secrets.compare_digest(token, CSRF):
             return self.respond(403)
+        if self.path == "/panel/logout":
+            return self.respond(303, location="/panel/login", headers={"Set-Cookie": self.auth.end(session)})
         version, users, template = read()
         if form.get("version") != version:
             return self.page("请重新打开表单", "<p>订阅数据已更新，请从面板重新进入。</p>", 409)
@@ -807,6 +836,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     os.umask(0o077)
+    Handler.auth = PanelAuth(Path(os.environ.get("PANEL_AUTH_FILE", "/run/panel-auth.htpasswd")))
     SOCKET.parent.mkdir(parents=True, exist_ok=True)
     with (SOCKET.parent / "panel.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

@@ -4,7 +4,7 @@ import re
 
 parser = argparse.ArgumentParser(description="Render one independent Nginx subscription site")
 parser.add_argument("--domain", required=True)
-for field in ("data-dir", "runtime-dir", "cert-file", "key-file", "auth-file"):
+for field in ("data-dir", "runtime-dir", "cert-file", "key-file"):
     parser.add_argument("--" + field, required=True)
 parser.add_argument("--legacy-owner", default="", help="Also serve legacy /token/raw/file and /owner/token/raw/file links")
 args = parser.parse_args()

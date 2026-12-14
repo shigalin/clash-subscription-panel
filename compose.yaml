@@ -20,6 +20,12 @@ services:
         target: /run/panel
         bind:
           create_host_path: false
+      - type: bind
+        source: ${PANEL_AUTH_FILE:?Set PANEL_AUTH_FILE in .env}
+        target: /run/panel-auth.htpasswd
+        read_only: true
+        bind:
+          create_host_path: false
     restart: unless-stopped
     read_only: true
     tmpfs:

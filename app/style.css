@@ -30,8 +30,22 @@ textarea{min-height:65vh;font:14px monospace;resize:vertical;white-space:pre;ove
 .editor-tabs a[aria-current=page]{background:#174c80;color:#fff;border-color:#174c80;font-weight:600}
 .yaml-editor textarea{min-height:clamp(240px,52vh,650px)}
 .yaml-editor summary{cursor:pointer;color:#174c80}
-.personal-label{display:block;width:fit-content;margin-top:5px;padding:2px 8px;border:1px solid #d9c9ef;border-radius:10px;background:#eee8fb;color:#4c287a;font-size:12px;font-weight:600;text-decoration:none}
+.personal-label,.group-label{display:block;width:fit-content;margin-top:5px;padding:2px 8px;border:1px solid #d9c9ef;border-radius:10px;background:#eee8fb;color:#4c287a;font-size:12px;font-weight:600;text-decoration:none}
 .personal-label:hover{background:#e5daf8;text-decoration:underline}
+.group-label{max-width:230px;white-space:normal;overflow-wrap:anywhere;background:#e2f1fc;color:#174c80;border-color:#bdd9ed}
+.group-label:hover{background:#cee7f9;text-decoration:underline}
+.group-layout{display:grid;grid-template-columns:minmax(300px,30%) minmax(0,1fr);gap:18px}
+.group-layout>label{grid-template-rows:auto 1fr;min-width:0}
+.group-layout input[type=search],.group-layout textarea{min-width:0}
+.member-tools,.member-list label,.member-tools label{display:flex;align-items:center;gap:8px}
+.member-tools{justify-content:space-between;margin:10px 0;font-size:13px;flex-wrap:wrap}
+.group-layout input[type=checkbox]{width:auto;accent-color:#174c80;flex:none}
+.member-list{border:1px solid #d7dfe7;border-radius:6px;height:46vh;overflow:auto;overscroll-behavior:contain}
+.member-list label{padding:9px;cursor:pointer;overflow-wrap:anywhere;border-bottom:1px solid #e5ebf1}
+.member-list label:hover{background:#f4f6f8}
+.member-list label:has(:checked){background:#eaf4ff}
+.member-list small{display:block;color:#53667d;margin-top:3px}
+@media(max-width:760px){.group-layout{grid-template-columns:minmax(0,1fr)}.member-list{height:30vh}.group-editor{grid-template-columns:minmax(0,1fr);padding:12px}}
 .error{padding:10px;background:#fbe4e4;color:#832323}td .button-link{padding:5px 10px}
 
 #toast{position:fixed;right:24px;bottom:24px;z-index:20;max-width:calc(100vw - 48px);padding:13px 20px;border-radius:8px;background:#145c36;color:white;box-shadow:0 5px 20px #0003}

@@ -6,7 +6,7 @@ from time import monotonic
 
 
 COOKIE = "__Secure-clash-panel-session"
-SESSION_SECONDS = 8 * 60 * 60
+SESSION_SECONDS = 24 * 60 * 60
 MAX_SESSIONS = 128
 PASSWORD_HASH = re.compile(r"\$6\$(?:rounds=[0-9]+\$)?[./A-Za-z0-9]{1,16}\$[./A-Za-z0-9]{86}")
 

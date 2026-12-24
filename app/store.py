@@ -311,7 +311,25 @@ def read_personalized(version, user):
         return ""
 
 
-def publish(users, template, forwards=None, *, enhanced=None, ua_rules=None, personalized_overrides=None):
+def read_groups(version):
+    if version is None:
+        return {}
+    if not GENERATION.fullmatch(version):
+        raise RuntimeError("Invalid subscription generation")
+    try:
+        return json.loads((BASE / version / "groups.json").read_bytes())
+    except FileNotFoundError:
+        return {}
+
+
+def group_path(version, group_id):
+    if not GENERATION.fullmatch(version) or not re.fullmatch(r"[a-f0-9]{32}", group_id):
+        raise RuntimeError("Invalid group template path")
+    return BASE / version / "group-templates" / (group_id + ".yaml")
+
+
+def publish(users, template, forwards=None, *, enhanced=None, ua_rules=None, personalized_overrides=None,
+            groups=None, group_overrides=None):
     """Build a complete private snapshot, then switch the HTTPS document root."""
     group = WEB_GID
     version = "gen-" + secrets.token_hex(16)
@@ -326,6 +344,11 @@ def publish(users, template, forwards=None, *, enhanced=None, ua_rules=None, per
     if ua_rules is None:
         ua_rules = read_ua_rules(previous)
     personalized_overrides = personalized_overrides or {}
+    if groups is None:
+        groups = read_groups(previous)
+    group_overrides = group_overrides or {}
+    if any(user.get("group_id") and user["group_id"] not in groups for user in users):
+        raise InputError("特定配置不存在")
 
     def directory(path):
         path.mkdir(exist_ok=True)
@@ -345,6 +368,18 @@ def publish(users, template, forwards=None, *, enhanced=None, ua_rules=None, per
             source = stage / "ua-rules.json"
             source.write_text(json.dumps(ua_rules, ensure_ascii=False), encoding="utf-8")
             source.chmod(0o600)
+        if groups:
+            source = stage / "groups.json"
+            source.write_text(json.dumps(groups, ensure_ascii=False), encoding="utf-8")
+            source.chmod(0o600)
+            (stage / "group-templates").mkdir(mode=0o700)
+            for group_id in groups:
+                target = group_path(version, group_id)
+                if group_id in group_overrides:
+                    target.write_bytes(group_overrides[group_id].encode("utf-8"))
+                else:
+                    shutil.copyfile(group_path(previous, group_id), target)
+                target.chmod(0o600)
         directory(stage / "live")
         (stage / "revoked").mkdir()
         for user in users:

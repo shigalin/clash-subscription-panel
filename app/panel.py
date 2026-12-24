@@ -17,7 +17,7 @@ import usage
 from store import BASE, ORIGIN, WEB_GID, InputError, canonical_uuid, canonical_token, user_id, find_user, folder_for, publish, read, subscription, validate_template
 from store import MARKER, canonical_expiry, canonical_forward, display_expiry, expiry_time, item_state, read_forwards, read_enhanced, supports_enhanced, find_subscription
 from store import MAX_UA_PATTERN, MAX_UA_RULES, canonical_ua_minimum, read_ua_rules, validate_ua_pattern
-from store import personalized_path, read_personalized
+from store import group_path, personalized_path, read_groups, read_personalized
 
 SOCKET = Path(os.environ.get("PANEL_SOCKET", "/run/panel/panel.sock"))
 CSRF = secrets.token_urlsafe(32)
@@ -42,7 +42,9 @@ const notices = {
   template: '兼容版模板保存成功',
   enhanced: '标准版模板保存成功',
   personalized: '个人配置已保存',
-  personalized_cleared: '已恢复使用全局模板',
+  personalized_cleared: '个人配置已清空',
+  group_saved: '特定配置已保存',
+  group_deleted: '特定配置已删除',
   revoked: '订阅已停用',
   restored: '订阅已恢复',
   deleted: '订阅已删除，链接已失效',
@@ -172,6 +174,33 @@ document.addEventListener('submit', (event) => {
   if (message && !confirm(message)) event.preventDefault();
 });
 const configEditor = document.querySelector('textarea[data-config-editor]');
+const memberSearch = document.getElementById('member-search');
+if (memberSearch) {
+  const members = Array.from(document.querySelectorAll('input[name="member"]'));
+  const selectedOnly = document.getElementById('selected-only');
+  const count = document.getElementById('member-count');
+  function updateMembers() {
+    const search = memberSearch.value.trim().toLowerCase();
+    let selected = 0, visible = 0;
+    for (const member of members) {
+      if (member.checked) selected++;
+      const row = member.closest('label');
+      row.hidden = (selectedOnly.checked && !member.checked) || !row.dataset.search.includes(search);
+      if (!row.hidden) visible++;
+    }
+    count.textContent = '已选 ' + selected + ' / ' + members.length + ' 人 · 当前显示 ' + visible + ' 人';
+  }
+  memberSearch.addEventListener('input', updateMembers);
+  memberSearch.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.isComposing) event.preventDefault();
+  });
+  memberSearch.form.addEventListener('change', updateMembers);
+  memberSearch.form.addEventListener('submit', (event) => {
+    const moves = members.filter(member => member.checked && member.hasAttribute('data-move')).length;
+    if (moves && !confirm('将有 ' + moves + ' 人从其他特定配置移入，确认保存？')) event.preventDefault();
+  });
+  updateMembers();
+}
 document.querySelector('.editor-tabs')?.addEventListener('click', (event) => {
   const tab = event.target.closest('a');
   if (!tab || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -248,6 +277,7 @@ def subscriber_list(version, users, query="", page_number=1, sort="", direction=
         page_number = 1
     page_number = min(max(page_number, 1), page_count)
     visible = matches[(page_number - 1) * 100:page_number * 100]
+    groups = read_groups(version)
     context = (
         f'<input type="hidden" name="q" value="{escape(query, quote=True)}">'
         f'<input type="hidden" name="page" value="{page_number}">'
@@ -257,10 +287,13 @@ def subscriber_list(version, users, query="", page_number=1, sort="", direction=
         email, folder = escape(user["email"]), escape(user["folder"])
         url = escape(subscription(user), quote=True)
         edit = "/panel/edit?" + urlencode({"id": user_id(user)})
-        personal_link = ""
+        config_link = ""
         if personalized_path(version, user).is_file():
             personal_url = escape(edit + "&section=personal", quote=True)
-            personal_link = f'<a class="personal-label" href="{personal_url}" title="编辑个人配置">专属配置</a>'
+            config_link = f'<a class="personal-label" href="{personal_url}" title="编辑个人配置">个人专属</a>'
+        elif user.get("group_id") in groups:
+            group_id = user["group_id"]
+            config_link = f'<a class="group-label" href="/panel/groups/edit?id={group_id}">特定 · {escape(groups[group_id])}</a>'
         state = states[user_id(user)]
         label = STATE_LABELS[state]
         action, button = ("revoke", "停用") if user["active"] else ("restore", "恢复")
@@ -276,7 +309,7 @@ def subscriber_list(version, users, query="", page_number=1, sort="", direction=
             if count else ""
         )
         rows.append(f"""<tr data-state="{state}">
-<td>{email}{personal_link}</td><td><code>{folder}</code></td><td><span class="badge">{label}</span></td>
+<td>{email}{config_link}</td><td><code>{folder}</code></td><td><span class="badge">{label}</span></td>
 <td>{display_expiry(user)}</td>
 <td class="last-request">{last_request}</td>
 <td class="update-count"><div class="update-summary"><strong>{updates}</strong>{old_updates}{agent_html}</div>
@@ -366,13 +399,64 @@ autocomplete="off" spellcheck="false" placeholder="留空自动生成新令牌">
 def personalized_form(version, user, template):
     identity = escape(user_id(user), quote=True)
     label = escape(user["email"])
+    group = read_groups(version).get(user.get("group_id"))
+    fallback = f"使用特定配置「{escape(group)}」" if group else "按 UA 下发全局模板"
     return f"""{subscriber_tabs(user, 'personal')}
 <form class="form yaml-editor" method="post" action="/panel/subscriber/personalized">{fields(version)}
 <input type="hidden" name="id" value="{identity}">
 <label>{label} 的个人配置 YAML<textarea name="personalized" data-config-editor spellcheck="false">
 {escape(template)}</textarea></label>
-<p class="form-help">保存完整 YAML 后，此订阅的所有客户端都会收到个人配置。支持 <code>{{{{UUID}}}}</code>。清空并保存后恢复按 UA 下发全局模板。</p>
+<p class="form-help">保存完整 YAML 后，此订阅的所有客户端都会收到个人配置。支持 <code>{{{{UUID}}}}</code>。清空并保存后{fallback}。</p>
 <div><button type="submit">保存个人配置</button></div></form>"""
+
+
+def group_list(version, users, groups):
+    counts = dict.fromkeys(groups, 0)
+    for user in users:
+        if user.get("group_id"):
+            counts[user["group_id"]] += 1
+    rows = []
+    for key, name in groups.items():
+        rows.append(f'''<tr><td>{escape(name)}</td><td>{counts[key]} 人</td>
+<td><div class="actions"><a class="button-link" href="/panel/groups/edit?id={key}">编辑</a>
+<form method="post" action="/panel/groups/delete">{fields(version)}<input type="hidden" name="id" value="{key}">
+<button class="revoke" type="submit" data-confirm="删除「{escape(name)}」并解除 {counts[key]} 人的关联？个人专属配置不受影响，其他成员恢复全局配置。">删除</button></form></div></td></tr>''')
+    return f'''<p>优先级为个人专属 &gt; 特定配置 &gt; 全局模板。每人可关联一份特定配置，清空个人配置后自动使用已关联的配置。</p>
+<p><a class="button-link" href="/panel/groups/new">新增特定配置</a></p>
+<div class="grid"><table><thead><tr><th>配置名称</th><th>关联用户</th><th>操作</th></tr></thead>
+<tbody>{''.join(rows) or '<tr><td colspan="3">暂无特定配置</td></tr>'}</tbody></table></div>'''
+
+
+def group_form(version, users, groups, key, name, yaml_text, selected):
+    rows = []
+    for index, user in enumerate(users):
+        current = user.get("group_id")
+        move = current and current != key
+        notes = []
+        if personalized_path(version, user).is_file():
+            notes.append("个人专属优先")
+        if move:
+            notes.append("勾选后移出「" + groups[current] + "」")
+        state = item_state(user)
+        if state != "live":
+            notes.append(STATE_LABELS[state])
+        hint = f'<small>{escape(" · ".join(notes))}</small>' if notes else ""
+        checked = " checked" if str(index) in selected else ""
+        search = escape((user["email"] + " " + user["folder"]).lower())
+        rows.append(f'''<label data-search="{search}"><input type="checkbox" name="member" value="{index}"{checked}{" data-move" if move else ""}>
+<span>{escape(user["email"])}{hint}</span></label>''')
+    return f'''<form class="form yaml-editor group-editor" method="post" action="/panel/groups/save">
+{fields(version)}<input type="hidden" name="id" value="{key}">
+<label>配置名称<input name="name" required maxlength="64" value="{escape(name)}" placeholder="例如：测试组"></label>
+<p class="form-help">勾选的用户在没有个人专属配置时，所有客户端都使用这份 YAML。用 <code>{{{{UUID}}}}</code> 代入各自的 UUID。取消勾选后解除关联。</p>
+<div class="group-layout"><section>
+<label>选择用户<input type="search" id="member-search" placeholder="搜索全部邮箱或目录名"></label>
+<div class="member-tools"><span id="member-count" class="form-help" aria-live="polite"></span>
+<label><input type="checkbox" id="selected-only">只看已选</label></div>
+<div class="member-list">{''.join(rows) or '暂无订阅'}</div></section>
+<label>特定配置 YAML<textarea name="yaml" data-config-editor spellcheck="false" required>
+{escape(yaml_text)}</textarea></label></div>
+<div class="actions"><button type="submit">保存特定配置</button><a class="button-link" href="/panel/groups">返回配置列表</a></div></form>'''
 
 
 def forward_form(version, rule=None, draft=None):
@@ -498,7 +582,7 @@ class Handler(BaseHTTPRequestHandler):
         message = f'<p class="error" role="alert">{escape(error)}</p>' if error else ""
         navigation = f"""<nav aria-label="面板导航">
 <a href="/panel/">订阅列表</a><a href="/panel/new">新增订阅</a>
-<a href="/panel/template">编辑模板</a><a href="/panel/ua-rules">UA 规则</a><a href="/panel/export">导出 TSV</a>
+<a href="/panel/template">编辑模板</a><a href="/panel/groups">特定配置</a><a href="/panel/ua-rules">UA 规则</a><a href="/panel/export">导出 TSV</a>
 <a href="/panel/forwards">特殊转发</a>
 <form method="post" action="/panel/logout"><input type="hidden" name="csrf" value="{CSRF}"><button type="submit">退出登录</button></form>
 </nav>""" if not login else ""
@@ -548,12 +632,13 @@ class Handler(BaseHTTPRequestHandler):
             if state != "live":
                 return self.respond(404)
             directory = BASE / version
-            personalized = read_personalized(version, user)
+            selected = read_personalized(version, user)
+            if not selected and user.get("group_id"):
+                selected = group_path(version, user["group_id"]).read_text(encoding="utf-8")
             has_standard = (directory / "enhanced.yaml").is_file()
             # Serve both variants without a shared Last-Modified validator.
             # Older snapshots can still contain generated per-subscription files.
-            if personalized or has_standard or (directory / "personalized").is_dir():
-                selected = personalized
+            if selected or has_standard or (directory / "personalized").is_dir():
                 if not selected and has_standard and supports_enhanced(agent, read_ua_rules(version)):
                     selected = read_enhanced(version)
                 body = (selected or template).replace(MARKER, user["uuid"]).encode("utf-8")
@@ -568,7 +653,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.page("登录订阅面板", LOGIN_FORM, login=True)
             if not session:
                 return self.respond(303, location="/panel/login")
-        if path.path not in {"/panel/", "/panel/new", "/panel/edit", "/panel/template", "/panel/export", "/panel/user-agents", "/panel/forwards", "/panel/forwards/new", "/panel/forwards/edit", "/panel/ua-rules", "/panel/ua-rules/new", "/panel/ua-rules/edit"}:
+        if path.path not in {"/panel/", "/panel/new", "/panel/edit", "/panel/template", "/panel/export", "/panel/user-agents", "/panel/forwards", "/panel/forwards/new", "/panel/forwards/edit", "/panel/ua-rules", "/panel/ua-rules/new", "/panel/ua-rules/edit",
+                             "/panel/groups", "/panel/groups/new", "/panel/groups/edit"}:
             return self.respond(404)
         version, users, template = read()
         if path.path == "/panel/":
@@ -577,6 +663,18 @@ class Handler(BaseHTTPRequestHandler):
                 version, users, parameters.get("q", [""])[0], parameters.get("page", ["1"])[0],
                 parameters.get("sort", [""])[0], parameters.get("direction", ["asc"])[0]
             ))
+        if path.path.startswith("/panel/groups"):
+            groups = read_groups(version)
+            if path.path == "/panel/groups":
+                return self.page("特定配置", group_list(version, users, groups))
+            if path.path == "/panel/groups/new":
+                return self.page("新增特定配置", group_form(version, users, groups, "", "", "", set()))
+            key = parse_qs(path.query).get("id", [""])[0]
+            if key not in groups:
+                return self.respond(404)
+            yaml_text = group_path(version, key).read_text(encoding="utf-8")
+            selected = {str(i) for i, user in enumerate(users) if user.get("group_id") == key}
+            return self.page("编辑特定配置", group_form(version, users, groups, key, groups[key], yaml_text, selected))
         if path.path.startswith("/panel/forwards"):
             rules = read_forwards(version)
             if path.path == "/panel/forwards":
@@ -631,7 +729,8 @@ class Handler(BaseHTTPRequestHandler):
                      disposition='attachment; filename="clash-subscriptions.tsv"')
 
     def do_POST(self):
-        if self.path not in {"/panel/login", "/panel/logout", "/panel/state", "/panel/subscriber", "/panel/subscriber/delete", "/panel/subscriber/personalized", "/panel/template", "/panel/template/enhanced", "/panel/user-agents/delete", "/panel/forwards/save", "/panel/forwards/delete", "/panel/ua-rules/save", "/panel/ua-rules/move", "/panel/ua-rules/delete"}:
+        if self.path not in {"/panel/login", "/panel/logout", "/panel/state", "/panel/subscriber", "/panel/subscriber/delete", "/panel/subscriber/personalized", "/panel/template", "/panel/template/enhanced", "/panel/user-agents/delete", "/panel/forwards/save", "/panel/forwards/delete", "/panel/ua-rules/save", "/panel/ua-rules/move", "/panel/ua-rules/delete",
+                             "/panel/groups/save", "/panel/groups/delete"}:
             return self.respond(404)
         if self.headers.get("Origin") != ORIGIN:
             return self.respond(403)
@@ -643,9 +742,12 @@ class Handler(BaseHTTPRequestHandler):
             size = int(self.headers.get("Content-Length", "0"))
             if not 0 < size <= (4096 if login else MAX_FORM) or self.headers.get_content_type() != "application/x-www-form-urlencoded":
                 return self.respond(400)
-            form = {key: values[0] for key, values in parse_qs(
+            # Group membership uses repeated checkboxes indexed into this exact snapshot.
+            snapshot = read() if self.path == "/panel/groups/save" else None
+            values = parse_qs(
                 self.rfile.read(size).decode("utf-8"), keep_blank_values=True,
-                strict_parsing=True, max_num_fields=12).items()}
+                strict_parsing=True, max_num_fields=12 + (len(snapshot[1]) if snapshot else 0))
+            form = {key: items[0] for key, items in values.items()}
         except ValueError:
             return self.respond(400)
         if login:
@@ -657,11 +759,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(403)
         if self.path == "/panel/logout":
             return self.respond(303, location="/panel/login", headers={"Set-Cookie": self.auth.end(session)})
-        version, users, template = read()
+        version, users, template = snapshot or read()
         if form.get("version") != version:
             return self.page("请重新打开表单", "<p>订阅数据已更新，请从面板重新进入。</p>", 409)
         folder = form.get("folder", "")
         identity = form.get("id", "")
+        if self.path.startswith("/panel/groups/"):
+            return self.save_group(version, users, template, identity, form, set(values.get("member", [])))
         if self.path.startswith("/panel/ua-rules/"):
             return self.save_ua_rules(version, users, template, identity, form)
         user = find_user(users, identity, folder)
@@ -788,6 +892,44 @@ class Handler(BaseHTTPRequestHandler):
             destination.update(q=form.get("q", ""), page=form.get("page", "1"), sort=form.get("sort", ""), direction=form.get("direction", "asc"))
         base = "/panel/forwards" if self.path.startswith("/panel/forwards/") else "/panel/"
         self.respond(303, location=base + "?" + urlencode(destination))
+
+    def save_group(self, version, users, template, key, form, selected):
+        groups = read_groups(version)
+        deleting = self.path == "/panel/groups/delete"
+        if (key or deleting) and key not in groups:
+            return self.respond(404)
+        overrides = {}
+        if deleting:
+            del groups[key]
+            selected = set()
+        else:
+            if not selected.issubset(str(i) for i in range(len(users))):
+                return self.respond(400)
+            name = form.get("name", "").strip()
+            yaml_text = form.get("yaml", "").replace("\r\n", "\n")
+            try:
+                if not name or len(name) > 64 or not name.isprintable():
+                    raise InputError("配置名称需包含 1～64 个可见字符")
+                if any(other != key and label == name for other, label in groups.items()):
+                    raise InputError("配置名称已使用，请换一个名称")
+                validate_template(yaml_text, require_marker=False)
+            except InputError as exc:
+                return self.page("编辑特定配置" if key else "新增特定配置",
+                                 group_form(version, users, groups, key, name, yaml_text, selected), 400, str(exc))
+            key = key or secrets.token_hex(16)
+            groups[key] = name
+            overrides[key] = yaml_text
+        for index, user in enumerate(users):
+            if str(index) in selected:
+                user["group_id"] = key
+            elif user.get("group_id") == key:
+                del user["group_id"]
+        try:
+            publish(users, template, groups=groups, group_overrides=overrides)
+        except OSError:
+            return self.page("保存失败", "<p>请稍后重试。</p>", 500)
+        notice = "group_deleted" if deleting else "group_saved"
+        return self.respond(303, location="/panel/groups?notice=" + notice)
 
     def save_ua_rules(self, version, users, template, identity, form):
         rules = read_ua_rules(version)
